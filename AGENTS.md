@@ -19,7 +19,7 @@ Prefer to write plans in the `plans/` directory.
 Run checks against the working tree (no staging required):
 
 ```sh
-bun run hooks:check
+pnpm run hooks:check
 ```
 
 This runs the pre-commit hooks against all working tree files with
@@ -31,7 +31,7 @@ Prefer this for iterating on changes before committing.
 Run unit tests with:
 
 ```sh
-npm run test
+pnpm run test
 ```
 
 This executes the default ERT suite found in `test/test.el`.
@@ -41,7 +41,7 @@ This executes the default ERT suite found in `test/test.el`.
 Run the byte-compile check with:
 
 ```sh
-npm run check
+pnpm run check
 ```
 
 This byte-compiles all `.el` files and fails if there are any warnings. Fix all

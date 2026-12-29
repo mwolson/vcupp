@@ -18,12 +18,12 @@
     "hooks:check": "lefthook run pre-commit --all-files --no-stage-fixed",
     "hooks:pre-commit": "lefthook run pre-commit",
     "hooks:pre-commit:all": "lefthook run pre-commit --all-files",
-    "init": "bun run up && bun run init:hooks",
+    "init": "pnpm run up && pnpm run init:hooks",
     "init:hooks": "lefthook install",
     "test": "emacs -Q --batch -l vcupp.el -l vcupp-batch.el -l vcupp-native-comp.el -l vcupp-install-packages.el -l test/test.el -f ert-run-tests-batch-and-exit",
     "test:all": "emacs -Q --batch -l vcupp.el -l vcupp-batch.el -l vcupp-native-comp.el -l vcupp-install-packages.el -l test/test.el --eval \"(setq my-test-run-live-tests t)\" -f ert-run-tests-batch-and-exit",
     "test:live": "emacs -Q --batch -l vcupp.el -l vcupp-batch.el -l vcupp-native-comp.el -l vcupp-install-packages.el -l test/test.el --eval \"(setq my-test-run-live-tests t)\" --eval \"(ert-run-tests-batch-and-exit '(tag :live))\"",
-    "up": "mise use -g bun@latest && mise install && bun install"
+    "up": "mise install && pnpm install"
   },
   "devDependencies": {
     "lefthook": "^2.0.13",

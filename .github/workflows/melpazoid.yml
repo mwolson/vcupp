@@ -15,21 +15,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/share/mise/installs
-          key: mise-${{ runner.arch }}-bun
+          key: mise-${{ runner.arch }}-pnpm
       - name: Install mise and tools
         env:
           GITHUB_TOKEN: ""
         run: |
           curl https://mise.run | sh
-          mise use -g bun@latest
+          mise use -g node@24 pnpm@latest
           mise install
           echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
-      - name: Cache bun dependencies
+      - name: Cache pnpm store
         uses: actions/cache@v4
         with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.arch }}-
+          path: ~/.local/share/pnpm/store
+          key: pnpm-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-${{ runner.arch }}-
       - name: Install Emacs 30
         uses: purcell/setup-emacs@master
         with:
@@ -41,11 +41,11 @@ jobs:
           git clone https://github.com/riscy/melpazoid.git ~/melpazoid
           pip install ~/melpazoid
       - name: Install project dependencies
-        run: bun install
+        run: pnpm install --frozen-lockfile
       - name: Check
-        run: bun run check
+        run: pnpm run check
       - name: Test
-        run: bun run test:all
+        run: pnpm run test:all
       - name: Run Melpazoid
         run: |
           RECIPE="$(tr '\n' ' ' < vcupp.recipe)"
