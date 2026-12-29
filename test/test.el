@@ -875,6 +875,110 @@ Includes an `add-to-list' for load-path and optional EXTRA-CONTENT."
                               #'string=)
                    '(:url "https://example.com/dep")))))
 
+(ert-deftest vcupp-install-packages-install-desired-vc/removes-duplicate-non-vc ()
+  "Stale non-VC duplicates beside an installed VC checkout are deleted."
+  (let* ((vc-desc (package-desc-create
+                   :name 'with-editor
+                   :version '(3 7 0)
+                   :kind 'vc
+                   :dir "/tmp/with-editor"))
+         (elpa-desc (package-desc-create
+                     :name 'with-editor
+                     :version '(3 7 0)
+                     :dir "/tmp/with-editor-3.7.0"))
+         (package-alist (list (list 'with-editor vc-desc elpa-desc)))
+         (vcupp-install-packages--desired-vc-specs
+          '((with-editor . (with-editor (:url "https://example.com/with-editor") nil))))
+         deleted
+         installed)
+    (cl-letf (((symbol-function 'package-vc-p)
+               (lambda (desc) (eq (package-desc-kind desc) 'vc)))
+              ((symbol-function 'package-delete)
+               (lambda (desc force nosave)
+                 (push (list desc force nosave) deleted)))
+              ((symbol-function 'package-vc-install)
+               (lambda (&rest args) (push args installed))))
+      (vcupp-install-packages--install-desired-vc-packages))
+    (should (equal deleted (list (list elpa-desc t t))))
+    (should-not installed)))
+
+(ert-deftest vcupp-install-packages-skip-installed-vc-deps/filters-installed-vc ()
+  "Installed desired VC packages are omitted from archive dependency installs."
+  (let* ((vc-desc (package-desc-create
+                   :name 'with-editor
+                   :version '(3 6 0)
+                   :kind 'vc
+                   :dir "/tmp/with-editor"))
+         (package-alist (list (list 'with-editor vc-desc)))
+         (vcupp-install-packages-active-p t)
+         (vcupp-install-packages--desired-vc-specs
+          '((with-editor . (with-editor (:url "https://example.com/with-editor") nil))
+            (transient . (transient (:url "https://example.com/transient") nil))))
+         received)
+    (cl-letf (((symbol-function 'package-vc-p)
+               (lambda (desc) (eq (package-desc-kind desc) 'vc))))
+      (vcupp-install-packages--skip-installed-vc-deps
+       (lambda (deps) (setq received deps))
+       '((with-editor (3 7 0))
+         (transient (0 13 0))
+         (compat (31 1)))))
+    (should (equal received
+                   '((transient (0 13 0))
+                     (compat (31 1)))))))
+
+(ert-deftest vcupp-install-packages-sort-vc-packages/deps-before-dependents ()
+  "VC dependencies are ordered before packages that depend on them."
+  (let* ((magit (package-desc-create
+                 :name 'magit :version '(4 7 2) :kind 'vc
+                 :reqs '((with-editor (3 7 0)) (transient (0 13 0)))))
+         (with-editor (package-desc-create
+                       :name 'with-editor :version '(3 7 0) :kind 'vc
+                       :reqs '((cond-let (1 1)))))
+         (transient (package-desc-create
+                     :name 'transient :version '(0 13 0) :kind 'vc
+                     :reqs '((cond-let (1 1)))))
+         (cond-let (package-desc-create
+                    :name 'cond-let :version '(1 1 5) :kind 'vc
+                    :reqs nil))
+         (sorted (vcupp-install-packages--sort-vc-packages
+                  (list magit with-editor transient cond-let)))
+         (names (mapcar #'package-desc-name sorted)))
+    (should (< (cl-position 'cond-let names) (cl-position 'with-editor names)))
+    (should (< (cl-position 'cond-let names) (cl-position 'transient names)))
+    (should (< (cl-position 'with-editor names) (cl-position 'magit names)))
+    (should (< (cl-position 'transient names) (cl-position 'magit names)))))
+
+(ert-deftest vcupp-install-packages-sort-vc-packages/handles-cycles ()
+  "Cyclic VC dependencies terminate without error."
+  (let* ((a (package-desc-create :name 'a :version '(1 0) :kind 'vc
+                                 :reqs '((b (1 0)))))
+         (b (package-desc-create :name 'b :version '(1 0) :kind 'vc
+                                 :reqs '((a (1 0)))))
+         (sorted (vcupp-install-packages--sort-vc-packages (list a b))))
+    (should (= (length sorted) 2))))
+
+(ert-deftest vcupp-install-packages-upgrade-one/waits-for-async-proc-and-hook ()
+  "Upgrades wait for newly spawned processes and vc-post-command-functions."
+  (let* ((vc-post-command-functions nil)
+         (done nil)
+         (pkg-desc (package-desc-create :name 'demo :version '(1 0) :kind 'vc)))
+    (cl-letf (((symbol-function 'package-vc-upgrade)
+               (lambda (_desc)
+                 (letrec ((cb (lambda ()
+                                (setq done t)
+                                (remove-hook 'vc-post-command-functions cb))))
+                   (add-hook 'vc-post-command-functions cb)
+                   (let ((proc (start-process "vcupp-test-upgrade" nil
+                                              "sh" "-c" "sleep 0.1")))
+                     (set-process-sentinel
+                      proc
+                      (lambda (_p _e)
+                        (funcall cb)))
+                     nil)))))
+      (vcupp-install-packages--upgrade-one-vc-package pkg-desc)
+      (should done)
+      (should-not vc-post-command-functions))))
+
 ;; ---------------------------------------------------------------------------
 ;; vcupp-install-packages.el -- stale .elc cleanup
 ;; ---------------------------------------------------------------------------

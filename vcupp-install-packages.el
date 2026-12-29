@@ -14,6 +14,7 @@
 (require 'vcupp-batch)
 
 (defvar package-vc-selected-packages)
+(defvar vc-post-command-functions)
 
 (defvar vcupp-install-packages-active-p nil
   "Non-nil while `vcupp-install-packages' is running.
@@ -77,27 +78,53 @@ KEYWORD, ARG, REST, and STATE are forwarded from `use-package-handler/:vc'."
                  (cons (package-desc-name pkg-desc) desired-spec)
                  desired-rev)))))))))
 
+(defun vcupp-install-packages--vc-package-installed-p (name)
+  "Return non-nil when NAME is installed as a VC package in `package-alist'."
+  (cl-some #'package-vc-p (cdr (assq name package-alist))))
+
 (defun vcupp-install-packages--install-desired-vc-packages (&optional quiet)
   "Install declared VC packages that are present as non-VC packages.
 If a package is already installed from ELPA, `use-package :vc'
 treats it as satisfied and does not convert it to a VC checkout.
-This makes the batch install converge on the declared VC specs.
-When QUIET is non-nil, omit the leading status message."
+Also removes stale non-VC duplicates alongside an existing VC
+checkout.  When QUIET is non-nil, omit the leading status message."
   (unless quiet
     (message "Checking packages for VC conversion..."))
   (dolist (entry vcupp-install-packages--desired-vc-specs)
     (pcase-let ((`(,name ,spec ,rev)
                  (vcupp-install-packages--desired-vc-spec-parts entry)))
       (when spec
-        (let ((pkg-desc (cadr (assq name package-alist))))
+        (let* ((descs (cdr (assq name package-alist)))
+               (vc-descs (seq-filter #'package-vc-p descs))
+               (non-vc-descs (seq-remove #'package-vc-p descs)))
           (cond
-           ((and pkg-desc (not (package-vc-p pkg-desc)))
+           ((and vc-descs non-vc-descs)
+            (dolist (desc non-vc-descs)
+              (message "  %s: removing duplicate non-VC package %s"
+                       name (package-version-join (package-desc-version desc)))
+              (package-delete desc t t)))
+           ((and (not vc-descs) non-vc-descs)
             (message "  %s: reinstalling from VC source" name)
-            (package-delete pkg-desc t t)
+            (dolist (desc non-vc-descs)
+              (package-delete desc t t))
             (package-vc-install (cons name spec) rev))
-           ((and (not pkg-desc) (package-installed-p name))
+           ((and (not descs) (package-installed-p name))
             (message "  %s: installing VC source over built-in package" name)
             (package-vc-install (cons name spec) rev))))))))
+
+(defun vcupp-install-packages--skip-installed-vc-deps (orig-fn deps)
+  "Avoid installing archive duplicates for installed VC packages in DEPS.
+ORIG-FN is `package-vc-install-dependencies'."
+  (let ((filtered
+         (if vcupp-install-packages-active-p
+             (seq-remove
+              (lambda (dep)
+                (let ((name (car dep)))
+                  (and (assq name vcupp-install-packages--desired-vc-specs)
+                       (vcupp-install-packages--vc-package-installed-p name))))
+              deps)
+           deps)))
+    (funcall orig-fn filtered)))
 
 (defun vcupp-install-packages--install-recorded-vc-deps (orig-fn arg
                                                                  &optional
@@ -157,11 +184,62 @@ directly and therefore bypasses `vcupp--save-spec-early'."
         (setf (alist-get name package-vc-selected-packages nil nil #'string=)
               spec)))))
 
-(defun vcupp-install-packages--wait-for-upgrade (result)
-  "Block until async package upgrade RESULT is complete."
-  (when (processp result)
-    (while (process-live-p result)
-      (accept-process-output result 1))))
+(defun vcupp-install-packages--wait-for-upgrade (result &optional procs hooks)
+  "Block until async package upgrade RESULT, PROCS, and HOOKS complete.
+RESULT is the return value of `package-vc-upgrade'.  Optional PROCS is a
+list of newly spawned processes and HOOKS is a list of newly added
+`vc-post-command-functions' callbacks to wait for."
+  (let ((wait-procs
+         (delq nil
+               (delete-dups
+                (append (cond
+                         ((processp result) (list result))
+                         ((bufferp result)
+                          (list (get-buffer-process result))))
+                        procs)))))
+    (dolist (proc wait-procs)
+      (while (process-live-p proc)
+        (accept-process-output proc 1)))
+    (when (and hooks (boundp 'vc-post-command-functions))
+      (let ((ticks 0))
+        (while (and (< ticks 20)
+                    (cl-some (lambda (h) (memq h vc-post-command-functions))
+                             hooks))
+          (accept-process-output nil 0.05)
+          (setq ticks (1+ ticks)))))))
+
+(defun vcupp-install-packages--sort-vc-packages (pkg-descs)
+  "Return PKG-DESCS ordered with VC dependencies before their dependents."
+  (let ((by-name (make-hash-table :test #'eq))
+        (state (make-hash-table :test #'eq))
+        (result nil))
+    (dolist (desc pkg-descs)
+      (puthash (package-desc-name desc) desc by-name))
+    (cl-labels
+        ((visit (desc)
+           (let ((name (package-desc-name desc)))
+             (unless (gethash name state)
+               (puthash name 'visiting state)
+               (dolist (req (package-desc-reqs desc))
+                 (when-let* ((dep (gethash (car req) by-name)))
+                   (visit dep)))
+               (puthash name 'done state)
+               (push desc result)))))
+      (dolist (desc pkg-descs)
+        (visit desc)))
+    (nreverse result)))
+
+(defun vcupp-install-packages--upgrade-one-vc-package (pkg-desc)
+  "Upgrade VC package PKG-DESC and wait for its pull and unpack to finish."
+  (let* ((before-procs (copy-sequence (process-list)))
+         (before-hooks (and (boundp 'vc-post-command-functions)
+                            (copy-sequence vc-post-command-functions)))
+         (result (package-vc-upgrade pkg-desc))
+         (new-procs (cl-set-difference (process-list) before-procs :test #'eq))
+         (new-hooks (and (boundp 'vc-post-command-functions)
+                         (cl-set-difference vc-post-command-functions
+                                            before-hooks :test #'eq))))
+    (vcupp-install-packages--wait-for-upgrade result new-procs new-hooks)))
 
 (defvar vcupp-install-packages--pre-upgrade-revs nil
   "Hash table mapping package names to HEAD revisions before upgrade.")
@@ -184,29 +262,30 @@ package has new commits.  Emacs 31 dropped PKG-DIR from
 
 (defun vcupp-install-packages--upgrade-vc-packages ()
   "Pull latest commits for all VC packages synchronously.
-Skips reprocessing (autoloads, compilation) for packages whose
-HEAD did not change after pulling."
+Upgrades VC dependencies before their dependents and skips
+reprocessing (autoloads, compilation) for packages whose HEAD did
+not change after pulling."
   (message "Upgrading VC packages to latest commits...")
-  (let ((revs (make-hash-table :test #'eq)))
+  (let ((revs (make-hash-table :test #'eq))
+        (vc-descs nil))
     (dolist (entry package-alist)
       (dolist (pkg-desc (cdr entry))
-        (when-let* (((package-vc-p pkg-desc))
-                    (dir (package-desc-dir pkg-desc))
-                    ((file-directory-p (expand-file-name ".git" dir))))
-          (let ((default-directory dir))
-            (ignore-errors
-              (puthash (package-desc-name pkg-desc)
-                       (car (process-lines "git" "rev-parse" "HEAD"))
-                       revs))))))
+        (when (package-vc-p pkg-desc)
+          (push pkg-desc vc-descs)
+          (when-let* ((dir (package-desc-dir pkg-desc))
+                      ((file-directory-p (expand-file-name ".git" dir))))
+            (let ((default-directory dir))
+              (ignore-errors
+                (puthash (package-desc-name pkg-desc)
+                         (car (process-lines "git" "rev-parse" "HEAD"))
+                         revs)))))))
+    (setq vc-descs (vcupp-install-packages--sort-vc-packages (nreverse vc-descs)))
     (let ((vcupp-install-packages--pre-upgrade-revs revs))
       (advice-add 'package-vc--unpack-1 :around
                   #'vcupp-install-packages--skip-unchanged-unpack)
       (unwind-protect
-          (dolist (entry package-alist)
-            (dolist (pkg-desc (cdr entry))
-              (when (package-vc-p pkg-desc)
-                (vcupp-install-packages--wait-for-upgrade
-                 (package-vc-upgrade pkg-desc)))))
+          (dolist (pkg-desc vc-descs)
+            (vcupp-install-packages--upgrade-one-vc-package pkg-desc))
         (advice-remove 'package-vc--unpack-1
                        #'vcupp-install-packages--skip-unchanged-unpack))))
   (message "Done upgrading packages."))
@@ -251,6 +330,8 @@ Defaults to t."
                   #'vcupp-install-packages--record-install-spec-advice)
       (advice-add 'use-package-vc-install :around
                   #'vcupp-install-packages--install-recorded-vc-deps)
+      (advice-add 'package-vc-install-dependencies :around
+                  #'vcupp-install-packages--skip-installed-vc-deps)
       (advice-add 'project-remember-projects-under :override #'ignore)
       (advice-add 'yes-or-no-p :override #'always)
       (setq vcupp-install-packages-active-p t)
@@ -269,6 +350,8 @@ Defaults to t."
               (package-load-all-descriptors))
             (vcupp-batch-run-post-install)
             (message "Installing packages...done"))
+        (advice-remove 'package-vc-install-dependencies
+                       #'vcupp-install-packages--skip-installed-vc-deps)
         (advice-remove 'use-package-vc-install
                        #'vcupp-install-packages--install-recorded-vc-deps)
         (setq vcupp-install-packages-active-p nil)))))
