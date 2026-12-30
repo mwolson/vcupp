@@ -17,15 +17,20 @@
   (require 'package-lint)
   (find-file file)
   (let* ((allowed-extern '("warning-minimum-level"))
+         (allowed-warnings '("`with-eval-after-load' is for use in configurations"))
          (issues
           (seq-remove
            (lambda (issue)
-             (pcase-let ((`(,_line ,_column ,_level ,message) issue))
-               (seq-some (lambda (sym)
-                           (string-match-p
-                            (regexp-quote (format "\"%s\"" sym))
-                            message))
-                         allowed-extern)))
+             (pcase-let ((`(,_line ,_column ,level ,message) issue))
+               (or (seq-some (lambda (sym)
+                               (string-match-p
+                                (regexp-quote (format "\"%s\"" sym))
+                                message))
+                             allowed-extern)
+                   (and (eq level 'warning)
+                        (seq-some (lambda (pat)
+                                    (string-match-p (regexp-quote pat) message))
+                                  allowed-warnings)))))
            (package-lint-buffer))))
     (if issues
         (progn
