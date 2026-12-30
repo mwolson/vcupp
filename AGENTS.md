@@ -73,10 +73,43 @@ emacs -Q --batch --eval '(progn (with-temp-buffer (insert-file-contents "vcupp.e
 When iterating on a small part of the code, prefer writing a tiny one-off `.el`
 file under `tmp/` and running it via `emacs -Q --batch`.
 
-### MELPA recipe
+### PR screenshots
+
+User-facing Emacs changes in this repository count as UI changes and should
+include screenshots in the PR description (uploaded via `gh-pr-screenshot` and
+inlined under `## Screenshots`). Cover the meaningful states the change affects:
+
+- `*Warnings*` buffers or interactive command output buffers
+- `M-x customize-option` buffers when adding or changing `defcustom` types or
+  choices
+- Package upgrade, status, or progress output buffers when relevant
+
+To capture crisp PNGs without manual cropping on Cairo-enabled GUI Emacs, write
+a scratch script under `tmp/` (do not commit the script or PNGs) that sets up
+each state, clears the echo area with `(message nil)`, calls `(redisplay t)`,
+and writes `(x-export-frames (selected-frame) 'png)` to `tmp/*.png` before
+calling `(kill-emacs 0)`. Run it with `emacs -Q -L . -l tmp/<script>.el`, then
+inspect each PNG before uploading.
+
+### Packaging checks and MELPA recipe
 
 The local source of truth for the MELPA recipe is `vcupp.recipe` at the
-repository root. The Melpazoid CI workflow reads from that file.
+repository root. The local install check and CI workflow both read from that
+file.
+
+Run the MELPA-oriented checks with:
+
+```sh
+pnpm run check:melpa
+```
+
+To run Melpazoid's Elisp checks natively without Docker (byte-compile,
+package-lint, checkdoc, check-declare, forward-declarations, and miscellaneous
+lints), run:
+
+```sh
+pnpm run check:melpazoid
+```
 
 ## Releasing
 
